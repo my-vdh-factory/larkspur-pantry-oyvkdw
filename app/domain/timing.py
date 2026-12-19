@@ -31,13 +31,15 @@ def parse_cutoff(spec: Any) -> tuple[int, time] | None:
 
 
 def cutoff_map(params: dict, kitchen: dict | None) -> dict[str, tuple[int, time]]:
-    """Delivery day -> (cutoff weekday, cutoff time). kitchen_get_cutoffs wins; params are the fallback."""
+    """Delivery day -> (cutoff weekday, cutoff time). Params ``<day>_cutoff`` (P2) are the base;
+    kitchen_get_cutoffs (the live system P2 says to read) wins where it answers."""
     out: dict[str, tuple[int, time]] = {}
-    days = [str(x).lower()[:3] for x in (params.get("delivery_days") or [])]
-    for day in days:
-        c = parse_cutoff(params.get(f"{day}_cutoff"))
-        if c:
-            out[day] = c
+    for key, spec in params.items():
+        m = re.match(r"^([a-z]{3})_cutoff$", str(key))
+        if m and m.group(1) in DAYS:
+            c = parse_cutoff(spec)
+            if c:
+                out[m.group(1)] = c
     k = (kitchen or {}).get("cutoffs") if isinstance(kitchen, dict) else None
     if isinstance(k, dict):
         for day, spec in k.items():
@@ -87,12 +89,12 @@ def first_box_on_or_after(d: date, day: str) -> date:
 
 
 def box_for_change(
-    at_local: datetime, day: str, cutoffs: dict[str, tuple[int, time]], tz: str
+    at_local: datetime, day: str, cutoffs: dict[str, tuple[int, time]], tz: str, shift_weeks: int = 1
 ) -> tuple[date, bool, date] | None:
-    """P1: (box the change applies to, past_cutoff, the upcoming box).
+    """P2: (box the change applies to, past_cutoff, the upcoming box).
 
     The upcoming box is the next delivery on ``day`` (today included). A change before its cutoff
-    applies to it; at or after the cutoff (D1: 18:00:00 is closed) it applies to the following week.
+    applies to it; at or after the cutoff (D4: 18:00:00 is closed) it applies ``shift_weeks`` later.
     """
     d = str(day or "").lower()[:3]
     if d not in cutoffs:
@@ -100,7 +102,7 @@ def box_for_change(
     upcoming = first_box_on_or_after(at_local.date(), d)
     if at_local < cutoff_for(upcoming, cutoffs[d], tz):
         return upcoming, False, upcoming
-    return upcoming + timedelta(days=7), True, upcoming
+    return upcoming + timedelta(days=7 * max(int(shift_weeks), 1)), True, upcoming
 
 
 def iso_week(d: date) -> str:

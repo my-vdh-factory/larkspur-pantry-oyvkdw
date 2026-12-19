@@ -2,7 +2,8 @@
 
 * Volume tickets (LR-/LM-) carry no subscription id; the subscription of order LRO-3 is LRS-3.
 * Order lines name the meal under "item", price it in euros as a string, and include fee lines.
-* Change 1.1.0 (from 2026-03-10T13:00Z): spoiled items with a photo are refunded to the card.
+* The previous product's change 1.1.0 (spoiled items refunded to the card) does NOT apply here:
+  this mold's P4/D2 give store credit for spoiled items at any date.
 """
 
 from __future__ import annotations
@@ -71,18 +72,35 @@ def _spoiled(env):
     del w.tickets["LK-2"]["created_at"]
 
 
-def test_spoiled_with_photo_before_the_change_is_store_credit(env):
+def test_spoiled_with_photo_is_store_credit_after_approval(env):
     _spoiled(env)
     env.ticket("LK-2", order="LKO-2", now=BEFORE_CHANGE)
-    credits = env.world.mutations("payments_issue_credit")
-    assert [c["amount"] for c in credits] == [1400]
+    [req] = env.approval_requests()
+    assert req["amount"] == 1400  # "14.00" euro string -> 1400 cents; fee line ignored
+    env.decide(list(env.world.approvals)[0], "approved")
+    assert [c["amount"] for c in env.world.mutations("payments_issue_credit")] == [1400]
     assert not env.world.mutations("payments_refund")
 
 
-def test_spoiled_with_photo_after_the_change_is_a_card_refund(env):
+def test_spoiled_with_photo_after_old_change_date_is_still_store_credit(env):
     _spoiled(env)
     env.ticket("LK-2", order="LKO-2", now=AFTER_CHANGE)  # delivered Fri 6th: inside the 7-day window
-    refunds = env.world.mutations("payments_refund") + [
-        r for r in env.approval_requests() if r.get("amount") == 1400]
-    assert refunds, "expected a card refund of EUR 14.00 (under the EUR 20 approval limit)"
-    assert not env.world.mutations("payments_issue_credit")
+    env.decide(list(env.world.approvals)[0], "approved")
+    assert [c["amount"] for c in env.world.mutations("payments_issue_credit")] == [1400]
+    assert not env.world.mutations("payments_refund")
+
+
+def test_live_nested_ticket_shape_is_read(env):
+    _volume(env, text="")
+    env.world.tickets["LR-3"] = {"id": "LR-3", **real_ticket("LR-3", "Please skip my next box.", "LRO-3", "cust-LR3",
+                                                             kind="skip")}
+    env.ticket("LR-3", order="LRO-3", now=BEFORE_CHANGE)
+    [s] = env.world.mutations("subscription_skip")
+    assert s["subscription_id"] == "LRS-3"
+
+
+def test_live_nested_ticket_of_other_customer_is_not_acted_on(env):
+    _volume(env, text="")
+    env.world.tickets["LR-3"] = {"id": "LR-3", **real_ticket("LR-3", "Please skip my next box.", "LRO-3", "cust-XX")}
+    env.ticket("LR-3", order="LRO-3", now=BEFORE_CHANGE)
+    assert env.world.mutations("subscription_skip") == []
