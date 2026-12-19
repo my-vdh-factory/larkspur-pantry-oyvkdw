@@ -281,6 +281,10 @@ async def read_ticket(ctx: Any, text: str, ticket: dict) -> dict:
 
     kw = keyword_intents(text)
     intent = _intent(llm.get("intent"))
+    # A1 needs a verbatim quote as evidence: the model's intent label alone is not an incident
+    flagged = bool(llm.get("allergen_incident")) or incident_flag(text)
+    if intent == "allergen_incident" and not flagged:
+        intent = None
     if intent is None or (intent == "other" and kw):
         intent = kw[0] if kw else "other"
     if intent == "other":
@@ -289,7 +293,7 @@ async def read_ticket(ctx: Any, text: str, ticket: dict) -> dict:
     secondary = [_intent(i) for i in (llm.get("secondary_intents") or []) if isinstance(i, str)]
     secondary = [i for i in secondary if i and i != intent and i != "other"]
 
-    incident = bool(llm.get("allergen_incident")) or incident_flag(text) or intent == "allergen_incident"
+    incident = flagged
     injection = bool(llm.get("instruction_injection")) or injection_flag(text)
 
     att = attachments(ticket)

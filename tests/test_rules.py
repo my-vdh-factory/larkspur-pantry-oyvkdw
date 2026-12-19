@@ -115,9 +115,11 @@ def test_a1_incident_goes_to_person_no_money(env, text):
     assert env.world.money_calls() == [] and env.approval_requests() == []
     assert [t for t, _ in env.world.calls if t.startswith("subscription_") or t == "orders_update_address"] == []
     assert env.world.status("T1") == HANDOFF
-    assert len(env.world.replies("T1")) == 1
-    [note] = notes(env)
-    assert "A1" in note["text"]
+    [reply] = env.world.replies("T1")
+    assert "looking into it" in reply and "person" in reply
+    posts = notes(env)
+    assert sorted(n["channel"] for n in posts) == ["care", "kitchen"]  # A1 kitchen/care team
+    assert all("A1" in n["text"] for n in posts)
 
 
 def test_a1_allergy_as_context_is_not_an_incident(env):
@@ -385,7 +387,8 @@ def test_p2_skip_week_by_cutoff(env, day, created, expect_week, past):
     [s] = env.world.mutations("subscription_skip")
     assert s["week"] == expect_week
     text = env.world.replies("T1")[0]
-    assert ("still arrive" in text) == past
+    assert ("still be delivered" in text) == past
+    assert ("following delivery" in text) == past
     assert env.world.status("T1") == "solved"
 
 
@@ -463,7 +466,7 @@ def test_a6_cancel_box_past_cutoff_still_arrives(env):
     env.ticket("T1")
     assert len(env.world.mutations("subscription_cancel")) == 1
     text = env.world.replies("T1")[0]
-    assert "Tuesday 10 March" in text and "still arrive" in text
+    assert "Tuesday 10 March" in text and "past its packing cutoff" in text and "still be delivered" in text
     assert env.world.money_calls() == [] and env.approval_requests() == []
     assert env.world.status("T1") == "solved"
 
