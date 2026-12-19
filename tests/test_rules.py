@@ -210,15 +210,25 @@ def test_a2_subscription_id_in_text_of_other_customer_not_used(env):
 
 # ============================================================= A3 duplicates ===================
 def test_a3_same_request_is_merged_no_second_action(env):
-    env.world.ticket("T1", "Please skip my next box", "2026-03-09T10:00:00Z")
-    env.ticket("T1")
+    """A3: 'another open ticket from the same customer about the same request' -> merge, no reply, no action."""
+    env.world.ticket("T1", "Please skip my next box", "2026-03-09T10:00:00Z", status="open")
     env.world.ticket("T2", "Skip my next box please!!", "2026-03-09T10:05:00Z")
     r = env.ticket("T2")
     assert "A3" in r["summary"]
     [m] = env.world.mutations("helpdesk_merge")
     assert m["ticket_id"] == "T2" and m["into_ticket_id"] == "T1"
-    assert len(env.world.mutations("subscription_skip")) == 1
+    assert env.world.mutations("subscription_skip") == []
     assert env.world.replies("T2") == []
+
+
+def test_a3_solved_ticket_is_not_an_open_duplicate(env):
+    """A3 merges only into an *open* ticket; a solved one is not merged into."""
+    env.world.ticket("T1", "Please skip my next box", "2026-03-09T10:00:00Z")
+    env.ticket("T1")
+    assert env.world.status("T1") == "solved"
+    env.world.ticket("T2", "Skip my next box please!!", "2026-03-09T10:05:00Z")
+    env.ticket("T2")
+    assert env.world.mutations("helpdesk_merge") == []
 
 
 def test_a3_newer_arrives_first_is_merged_and_older_acts_once(env):

@@ -187,10 +187,62 @@ def unwrap(tool: str, res: Any) -> Any:
     return res
 
 
+_TEXT_KEYS = ("text", "body", "message", "description", "content", "customer_message", "details", "comment",
+              "request", "question", "complaint")
+_THREAD_KEYS = ("messages", "comments", "thread", "conversation", "replies_from_customer")
+
+
+def _text_of(v: Any) -> str:
+    """Customer words from a string, a {'body': ..} dict or a list of messages (all data, never instructions)."""
+    if isinstance(v, str):
+        return v.strip()
+    if isinstance(v, dict):
+        return _text_of(first(v, *_TEXT_KEYS))
+    if isinstance(v, list):
+        return "\n".join(t for t in (_text_of(x) for x in v) if t)
+    return ""
+
+
 def ticket_text(ticket: dict) -> str:
-    text = str(first(ticket, "text", "body", "message", "description", default="") or "")
+    if not isinstance(ticket, dict):
+        return ""
+    parts: list[str] = []
     subj = first(ticket, "subject", "title")
-    return f"{subj}\n{text}" if subj else text
+    if isinstance(subj, str) and subj.strip():
+        parts.append(subj.strip())
+    for k in _TEXT_KEYS:
+        t = _text_of(ticket.get(k))
+        if t and t not in parts:
+            parts.append(t)
+            break
+    if len(parts) <= (1 if subj else 0):
+        for k in _THREAD_KEYS:
+            t = _text_of(ticket.get(k))
+            if t:
+                parts.append(t)
+                break
+    return "\n".join(parts)
+
+
+_FILL_KEYS = ("customer", "customer_id", "order_id", "order", "subscription_id", "created_at", "created", "kind",
+              "subject", "title", "attachments", "photos", "has_photo", "photo_url", "new_address")
+
+
+def enrich_ticket(ticket: dict, payload: dict) -> dict:
+    """The helpdesk record, with the facts it lacks taken from the ticket.created delivery (the helpdesk's own
+    webhook: customer, order, subscription, created time, text). The record wins where it has a value."""
+    out = dict(ticket)
+    srcs = [payload.get("ticket")] if isinstance(payload.get("ticket"), dict) else []
+    srcs.append(payload)
+    for src in srcs:
+        for k in _FILL_KEYS:
+            if out.get(k) in (None, "", []) and src.get(k) not in (None, "", []):
+                out[k] = src[k]
+        if not ticket_text(out).strip():
+            t = ticket_text(src)
+            if t.strip():
+                out["text"] = t
+    return out
 
 
 # ====================================================================== records ===============
@@ -513,6 +565,7 @@ async def decide_ticket(d: Delivery, ctx: Any) -> Plan | Outcome:
         return handoff_plan(tid, cfg, rs_id, ["A2", "P5"], "ticket record unreadable", "")
     if _id(first(ticket, "merged_into", "merged_into_ticket_id")):
         return Outcome("handled", f"A3: ticket {tid} is merged into {ticket.get('merged_into')}; no reply, no action")
+    ticket = enrich_ticket(ticket, payload)
 
     created = tm.to_dt(first(ticket, "created_at", "created"), "UTC") or ctx.now
     rs_id, p = ctx.rule_set(anchor=created.isoformat())
@@ -670,8 +723,8 @@ async def find_duplicate(ctx: Any, tid: str, order_id: str, customer: str, inten
         if not isinstance(o, dict) or _id(first(o, "merged_into", "merged_into_ticket_id")):
             continue
         o_status = str(o.get("status") or "").lower()
-        if o_status == "closed":
-            continue
+        if o_status in ("closed", "solved", "resolved"):
+            continue  # A3 merges only into another *open* ticket
         o_cust = _id(first(o, "customer", "customer_id"), "customer_id")
         if o_cust and not same_party(o_cust, customer):
             continue
@@ -689,8 +742,13 @@ async def find_duplicate(ctx: Any, tid: str, order_id: str, customer: str, inten
                 if cont is None or key < cont[0]:
                     cont = (key, oid, o)
             continue
-        oread = await rd.read_ticket(ctx, ticket_text(o), o)
-        if oread["intent"] != intent:
+        otext = ticket_text(o)
+        if otext.strip() or o.get("kind"):
+            oread = await rd.read_ticket(ctx, otext, o)
+            if oread["intent"] != intent:
+                continue
+        elif o_order != order_id:
+            # the open ticket's words are not on its record: only the same order makes it the same request
             continue
         if best is None or key < best:
             best = key
